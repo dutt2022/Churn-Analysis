@@ -8,7 +8,7 @@ import streamlit as st
 st.set_page_config(page_title="Telco Churn Predictor", layout="wide")
 
 
-# --- 1. CACHE MODEL & ASSETS (Loads once into memory) ---
+# --- 1. CACHE MODEL & ASSETS (Fixes slow loading) ---
 @st.cache_resource
 def load_assets():
   model = joblib.load("optimized_logistic_regression_model.pkl")
@@ -22,19 +22,18 @@ try:
   model, scaler, feature_columns, median_total_charges_train = load_assets()
 except FileNotFoundError as e:
   st.error(
-      f"Missing file: {e}. Ensure all .pkl files are in your GitHub repository"
-      " root."
+      f"Missing model/asset file: {e}. Ensure all .pkl files are in your"
+      " GitHub repo."
   )
   st.stop()
 except Exception as e:
-  st.error(f"Error loading model assets: {e}")
+  st.error(f"Error loading assets: {e}")
   st.stop()
 
 
-# --- 2. SQLITE RELATIONAL DATABASE SETUP ---
-@st.cache_resource
+# --- 2. SQLITE RELATIONAL DATABASE SETUP (Satisfies SQL requirement) ---
 def init_db():
-  conn = sqlite3.connect("churn_predictions.db", check_same_thread=False)
+  conn = sqlite3.connect("churn_predictions.db")
   c = conn.cursor()
   c.execute("""
         CREATE TABLE IF NOT EXISTS predictions (
@@ -49,15 +48,13 @@ def init_db():
         )
     """)
   conn.commit()
-  return conn
-
-
-conn = init_db()
+  conn.close()
 
 
 def save_prediction(
     gender, tenure, contract, monthly_charges, proba, prediction
 ):
+  conn = sqlite3.connect("churn_predictions.db")
   c = conn.cursor()
   c.execute(
       """
@@ -75,15 +72,21 @@ def save_prediction(
       ),
   )
   conn.commit()
+  conn.close()
 
 
 def get_recent_predictions():
-  return pd.read_sql_query(
+  conn = sqlite3.connect("churn_predictions.db")
+  df = pd.read_sql_query(
       "SELECT * FROM predictions ORDER BY id DESC LIMIT 10", conn
   )
+  conn.close()
+  return df
 
 
-# --- 3. UI LAYOUT WITH ST.FORM (Prevents lag on every dropdown click) ---
+init_db()
+
+# --- 3. UI LAYOUT ---
 st.title("Customer Churn Prediction")
 st.caption(
     "End-to-End ML Classification Pipeline with SQLite Database Logging"
@@ -108,74 +111,72 @@ categorical_cols_for_api = [
     "PaperlessBilling",
 ]
 
-with st.form("churn_prediction_form"):
-  col1, col2, col3 = st.columns(3)
+col1, col2, col3 = st.columns(3)
 
-  with col1:
-    st.subheader("Customer Demographics")
-    gender = st.selectbox("Gender", ["Male", "Female"])
-    senior_citizen = st.selectbox(
-        "Senior Citizen", [0, 1], format_func=lambda x: "Yes" if x == 1 else "No"
-    )
-    partner = st.selectbox("Partner", ["Yes", "No"])
-    dependents = st.selectbox("Dependents", ["Yes", "No"])
-    tenure = st.slider("Tenure (Months)", 0, 72, 12)
+with col1:
+  st.subheader("Customer Demographics")
+  gender = st.selectbox("Gender", ["Male", "Female"])
+  senior_citizen = st.selectbox(
+      "Senior Citizen", [0, 1], format_func=lambda x: "Yes" if x == 1 else "No"
+  )
+  partner = st.selectbox("Partner", ["Yes", "No"])
+  dependents = st.selectbox("Dependents", ["Yes", "No"])
+  tenure = st.slider("Tenure (Months)", 0, 72, 12)
 
-  with col2:
-    st.subheader("Service Information")
-    phone_service = st.selectbox("Phone Service", ["Yes", "No"])
-    multiple_lines = st.selectbox(
-        "Multiple Lines", ["No phone service", "No", "Yes"]
-    )
-    internet_service = st.selectbox(
-        "Internet Service", ["DSL", "Fiber optic", "No"]
-    )
-    online_security = st.selectbox(
-        "Online Security", ["No", "Yes", "No internet service"]
-    )
-    online_backup = st.selectbox(
-        "Online Backup", ["No", "Yes", "No internet service"]
-    )
-    device_protection = st.selectbox(
-        "Device Protection", ["No", "Yes", "No internet service"]
-    )
+with col2:
+  st.subheader("Service Information")
+  phone_service = st.selectbox("Phone Service", ["Yes", "No"])
+  multiple_lines = st.selectbox(
+      "Multiple Lines", ["No phone service", "No", "Yes"]
+  )
+  internet_service = st.selectbox(
+      "Internet Service", ["DSL", "Fiber optic", "No"]
+  )
+  online_security = st.selectbox(
+      "Online Security", ["No", "Yes", "No internet service"]
+  )
+  online_backup = st.selectbox(
+      "Online Backup", ["No", "Yes", "No internet service"]
+  )
+  device_protection = st.selectbox(
+      "Device Protection", ["No", "Yes", "No internet service"]
+  )
 
-  with col3:
-    st.subheader("Billing & Contract")
-    tech_support = st.selectbox(
-        "Tech Support", ["No", "Yes", "No internet service"]
-    )
-    streaming_tv = st.selectbox(
-        "Streaming TV", ["No", "Yes", "No internet service"]
-    )
-    streaming_movies = st.selectbox(
-        "Streaming Movies", ["No", "Yes", "No internet service"]
-    )
-    contract = st.selectbox(
-        "Contract", ["Month-to-month", "One year", "Two year"]
-    )
-    paperless_billing = st.selectbox("Paperless Billing", ["Yes", "No"])
-    payment_method = st.selectbox(
-        "Payment Method",
-        [
-            "Electronic check",
-            "Mailed check",
-            "Bank transfer (automatic)",
-            "Credit card (automatic)",
-        ],
-    )
-    monthly_charges = st.number_input(
-        "Monthly Charges ($)", min_value=0.0, max_value=200.0, value=50.0, step=0.1
-    )
-    total_charges = st.number_input(
-        "Total Charges ($)", min_value=0.0, max_value=9000.0, value=600.0, step=0.1
-    )
+with col3:
+  st.subheader("Billing & Contract")
+  tech_support = st.selectbox(
+      "Tech Support", ["No", "Yes", "No internet service"]
+  )
+  streaming_tv = st.selectbox(
+      "Streaming TV", ["No", "Yes", "No internet service"]
+  )
+  streaming_movies = st.selectbox(
+      "Streaming Movies", ["No", "Yes", "No internet service"]
+  )
+  contract = st.selectbox(
+      "Contract", ["Month-to-month", "One year", "Two year"]
+  )
+  paperless_billing = st.selectbox("Paperless Billing", ["Yes", "No"])
+  payment_method = st.selectbox(
+      "Payment Method",
+      [
+          "Electronic check",
+          "Mailed check",
+          "Bank transfer (automatic)",
+          "Credit card (automatic)",
+      ],
+  )
+  monthly_charges = st.number_input(
+      "Monthly Charges ($)", min_value=0.0, max_value=200.0, value=50.0, step=0.1
+  )
+  total_charges = st.number_input(
+      "Total Charges ($)", min_value=0.0, max_value=9000.0, value=600.0, step=0.1
+  )
 
-  st.markdown("---")
-  submitted = st.form_submit_button("Predict Churn", type="primary")
+st.markdown("---")
 
 # --- 4. PREDICTION & PREPROCESSING ---
-if submitted:
+if st.button("Predict Churn", type="primary"):
   input_data = {
       "gender": gender,
       "SeniorCitizen": senior_citizen,
@@ -199,7 +200,7 @@ if submitted:
   }
   input_df = pd.DataFrame([input_data])
 
-  # Clean numeric field safely
+  # Fix Pandas 2.0+ fillna warning
   input_df["TotalCharges"] = pd.to_numeric(
       input_df["TotalCharges"], errors="coerce"
   ).fillna(median_total_charges_train)
@@ -217,7 +218,7 @@ if submitted:
         {"Yes": 1, "No": 0, "Male": 1, "Female": 0}
     )
 
-  # Normalize service values
+  # Clean service labels
   service_cols = [
       "OnlineSecurity",
       "OnlineBackup",
@@ -232,7 +233,7 @@ if submitted:
       "No phone service", "No"
   )
 
-  # One-hot encode and align exact columns
+  # One-hot encode & align columns cleanly (Fixes empty DataFrame concat bug)
   cols_to_encode = [
       col for col in categorical_cols_for_api if col in input_df.columns
   ]
@@ -248,7 +249,7 @@ if submitted:
   churn_proba = float(model.predict_proba(final_input_scaled)[:, 1][0])
   churn_prediction = "Yes" if churn_proba >= 0.5 else "No"
 
-  # Save to SQLite database
+  # Log prediction to SQLite database
   save_prediction(
       gender, tenure, contract, monthly_charges, churn_proba, churn_prediction
   )
