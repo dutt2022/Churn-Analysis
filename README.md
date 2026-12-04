@@ -1,6 +1,6 @@
 # Telco Customer Churn Prediction App 📊
 
-This repository hosts a Streamlit web application that utilizes a Machine Learning model to predict customer churn for a telecommunications company, based on the Telco Customer Churn dataset.
+This repository hosts a Streamlit web application that utilizes a Machine Learning model to predict customer churn for a telecommunications company, based on the Telco Customer Churn dataset.SQLite gets its data directly from the user inputs on your Streamlit web page and the output of your machine learning model
 
 ## 🌟 Key Features
 
