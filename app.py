@@ -1,149 +1,281 @@
-
-import streamlit as st
+from datetime import datetime
+import sqlite3
 import joblib
-import pandas as pd
 import numpy as np
-
+import pandas as pd
+import streamlit as st
 
 st.set_page_config(page_title="Telco Churn Predictor", layout="wide")
 
 
-try:
+# --- 1. CACHE MODEL & ASSETS (Fixes slow loading) ---
+@st.cache_resource
+def load_assets():
+  model = joblib.load("optimized_logistic_regression_model.pkl")
+  scaler = joblib.load("scaler.pkl")
+  feature_columns = joblib.load("feature_columns.pkl")
+  median_total_charges = joblib.load("median_total_charges_train.pkl")
+  return model, scaler, feature_columns, median_total_charges
 
-    model = joblib.load("optimized_logistic_regression_model.pkl")
-    is_logistic_regression_model = True
-    st.success("Optimized Logistic Regression Model loaded successfully!") 
-except FileNotFoundError:
-    st.error("Error: Optimized Logistic Regression Model file 'optimized_logistic_regression_model.pkl' not found. Please ensure it's in the same directory.")
-    st.stop()
 
 try:
-    scaler = joblib.load("scaler.pkl")
-    feature_columns = joblib.load("feature_columns.pkl")
-    median_total_charges_train = joblib.load("median_total_charges_train.pkl")
-    st.success("Scaler, Feature Columns, and Median TotalCharges loaded successfully!") # 
+  model, scaler, feature_columns, median_total_charges_train = load_assets()
+except FileNotFoundError as e:
+  st.error(
+      f"Missing model/asset file: {e}. Ensure all .pkl files are in your"
+      " GitHub repo."
+  )
+  st.stop()
 except Exception as e:
-    st.error(f"Error loading assets (scaler/features/median_total_charges): {e}")
-    st.stop()
+  st.error(f"Error loading assets: {e}")
+  st.stop()
+
+
+# --- 2. SQLITE RELATIONAL DATABASE SETUP (Satisfies SQL requirement) ---
+def init_db():
+  conn = sqlite3.connect("churn_predictions.db")
+  c = conn.cursor()
+  c.execute("""
+        CREATE TABLE IF NOT EXISTS predictions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT,
+            gender TEXT,
+            tenure INTEGER,
+            contract TEXT,
+            monthly_charges REAL,
+            churn_probability REAL,
+            prediction TEXT
+        )
+    """)
+  conn.commit()
+  conn.close()
+
+
+def save_prediction(
+    gender, tenure, contract, monthly_charges, proba, prediction
+):
+  conn = sqlite3.connect("churn_predictions.db")
+  c = conn.cursor()
+  c.execute(
+      """
+        INSERT INTO predictions (timestamp, gender, tenure, contract, monthly_charges, churn_probability, prediction)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """,
+      (
+          datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+          gender,
+          tenure,
+          contract,
+          monthly_charges,
+          round(proba * 100, 2),
+          prediction,
+      ),
+  )
+  conn.commit()
+  conn.close()
+
+
+def get_recent_predictions():
+  conn = sqlite3.connect("churn_predictions.db")
+  df = pd.read_sql_query(
+      "SELECT * FROM predictions ORDER BY id DESC LIMIT 10", conn
+  )
+  conn.close()
+  return df
+
+
+init_db()
+
+# --- 3. UI LAYOUT ---
+st.title("Customer Churn Prediction")
+st.caption(
+    "End-to-End ML Classification Pipeline with SQLite Database Logging"
+)
+st.markdown("---")
 
 categorical_cols_for_api = [
-    'MultipleLines', 'InternetService', 'OnlineSecurity',
-    'OnlineBackup', 'DeviceProtection', 'TechSupport',
-    'StreamingTV', 'StreamingMovies', 'Contract', 'PaymentMethod',
-    'gender', 'Partner', 'Dependents', 'PhoneService', 'PaperlessBilling'
+    "MultipleLines",
+    "InternetService",
+    "OnlineSecurity",
+    "OnlineBackup",
+    "DeviceProtection",
+    "TechSupport",
+    "StreamingTV",
+    "StreamingMovies",
+    "Contract",
+    "PaymentMethod",
+    "gender",
+    "Partner",
+    "Dependents",
+    "PhoneService",
+    "PaperlessBilling",
 ]
-
-
-st.title("Customer Churn Prediction")
-st.markdown("---")
-st.write("Churn-Classification-Model.")
-
-
-if 'model' in locals(): 
-    st.success("Optimized Logistic Regression Model loaded successfully!")
-if 'scaler' in locals() and 'feature_columns' in locals() and 'median_total_charges_train' in locals():
-    st.success("Scaler, Feature Columns, and Median TotalCharges loaded successfully!")
-
 
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.subheader("Customer Demographics")
-    gender = st.selectbox("Gender", ["Male", "Female"], help="Gender of the customer.")
-    senior_citizen = st.selectbox("Senior Citizen", [0, 1], format_func=lambda x: "Yes" if x == 1 else "No", help="Is the customer a senior citizen?")
-    partner = st.selectbox("Partner", ["Yes", "No"], help="Does the customer have a partner?")
-    dependents = st.selectbox("Dependents", ["Yes", "No"], help="Does the customer have dependents?")
-    tenure = st.slider("Tenure (Months)", 0, 72, 1, help="Number of months the customer has stayed with the company.")
+  st.subheader("Customer Demographics")
+  gender = st.selectbox("Gender", ["Male", "Female"])
+  senior_citizen = st.selectbox(
+      "Senior Citizen", [0, 1], format_func=lambda x: "Yes" if x == 1 else "No"
+  )
+  partner = st.selectbox("Partner", ["Yes", "No"])
+  dependents = st.selectbox("Dependents", ["Yes", "No"])
+  tenure = st.slider("Tenure (Months)", 0, 72, 12)
 
 with col2:
-    st.subheader("Service Information")
-    phone_service = st.selectbox("Phone Service", ["Yes", "No"], help="Does the customer have phone service?")
-    multiple_lines = st.selectbox("Multiple Lines", ["No phone service", "No", "Yes"], help="Does the customer have multiple lines?")
-    internet_service = st.selectbox("Internet Service", ["DSL", "Fiber optic", "No"], help="Type of internet service.")
-    online_security = st.selectbox("Online Security", ["No", "Yes", "No internet service"], help="Does the customer have online security service?")
-    online_backup = st.selectbox("Online Backup", ["No", "Yes", "No internet service"], help="Does the customer have online backup service?")
-    device_protection = st.selectbox("Device Protection", ["No", "Yes", "No internet service"], help="Does the customer have device protection service?")
+  st.subheader("Service Information")
+  phone_service = st.selectbox("Phone Service", ["Yes", "No"])
+  multiple_lines = st.selectbox(
+      "Multiple Lines", ["No phone service", "No", "Yes"]
+  )
+  internet_service = st.selectbox(
+      "Internet Service", ["DSL", "Fiber optic", "No"]
+  )
+  online_security = st.selectbox(
+      "Online Security", ["No", "Yes", "No internet service"]
+  )
+  online_backup = st.selectbox(
+      "Online Backup", ["No", "Yes", "No internet service"]
+  )
+  device_protection = st.selectbox(
+      "Device Protection", ["No", "Yes", "No internet service"]
+  )
 
 with col3:
-    st.subheader("Billing & Contract")
-    tech_support = st.selectbox("Tech Support", ["No", "Yes", "No internet service"], help="Does the customer have tech support service?")
-    streaming_tv = st.selectbox("Streaming TV", ["No", "Yes", "No internet service"], help="Does the customer have streaming TV service?")
-    streaming_movies = st.selectbox("Streaming Movies", ["No", "Yes", "No internet service"], help="Does the customer have streaming movies service.")
-    contract = st.selectbox("Contract", ["Month-to-month", "One year", "Two year"], help="The contract term of the customer.")
-    paperless_billing = st.selectbox("Paperless Billing", ["Yes", "No"], help="Does the customer use paperless billing?")
-    payment_method = st.selectbox("Payment Method", ["Electronic check", "Mailed check", "Bank transfer (automatic)", "Credit card (automatic)"], help="The customer's payment method.")
-    monthly_charges = st.number_input("Monthly Charges", min_value=0.0, max_value=200.0, value=50.0, step=0.1, help="The amount charged to the customer monthly.")
-    total_charges = st.number_input("Total Charges", min_value=0.0, max_value=9000.0, value=1000.0, step=0.1, help="The total amount charged to the customer.")
+  st.subheader("Billing & Contract")
+  tech_support = st.selectbox(
+      "Tech Support", ["No", "Yes", "No internet service"]
+  )
+  streaming_tv = st.selectbox(
+      "Streaming TV", ["No", "Yes", "No internet service"]
+  )
+  streaming_movies = st.selectbox(
+      "Streaming Movies", ["No", "Yes", "No internet service"]
+  )
+  contract = st.selectbox(
+      "Contract", ["Month-to-month", "One year", "Two year"]
+  )
+  paperless_billing = st.selectbox("Paperless Billing", ["Yes", "No"])
+  payment_method = st.selectbox(
+      "Payment Method",
+      [
+          "Electronic check",
+          "Mailed check",
+          "Bank transfer (automatic)",
+          "Credit card (automatic)",
+      ],
+  )
+  monthly_charges = st.number_input(
+      "Monthly Charges ($)", min_value=0.0, max_value=200.0, value=50.0, step=0.1
+  )
+  total_charges = st.number_input(
+      "Total Charges ($)", min_value=0.0, max_value=9000.0, value=600.0, step=0.1
+  )
 
-st.markdown("---") 
+st.markdown("---")
 
+# --- 4. PREDICTION & PREPROCESSING ---
+if st.button("Predict Churn", type="primary"):
+  input_data = {
+      "gender": gender,
+      "SeniorCitizen": senior_citizen,
+      "Partner": partner,
+      "Dependents": dependents,
+      "tenure": tenure,
+      "PhoneService": phone_service,
+      "MultipleLines": multiple_lines,
+      "InternetService": internet_service,
+      "OnlineSecurity": online_security,
+      "OnlineBackup": online_backup,
+      "DeviceProtection": device_protection,
+      "TechSupport": tech_support,
+      "StreamingTV": streaming_tv,
+      "StreamingMovies": streaming_movies,
+      "Contract": contract,
+      "PaperlessBilling": paperless_billing,
+      "PaymentMethod": payment_method,
+      "MonthlyCharges": monthly_charges,
+      "TotalCharges": total_charges,
+  }
+  input_df = pd.DataFrame([input_data])
 
-if st.button("Predict Churn"):
+  # Fix Pandas 2.0+ fillna warning
+  input_df["TotalCharges"] = pd.to_numeric(
+      input_df["TotalCharges"], errors="coerce"
+  ).fillna(median_total_charges_train)
 
-    input_data = {
-        'gender': gender,
-        'SeniorCitizen': senior_citizen,
-        'Partner': partner,
-        'Dependents': dependents,
-        'tenure': tenure,
-        'PhoneService': phone_service,
-        'MultipleLines': multiple_lines,
-        'InternetService': internet_service,
-        'OnlineSecurity': online_security,
-        'OnlineBackup': online_backup,
-        'DeviceProtection': device_protection,
-        'TechSupport': tech_support,
-        'StreamingTV': streaming_tv,
-        'StreamingMovies': streaming_movies,
-        'Contract': contract,
-        'PaperlessBilling': paperless_billing,
-        'PaymentMethod': payment_method,
-        'MonthlyCharges': monthly_charges,
-        'TotalCharges': total_charges
-    }
-    input_df = pd.DataFrame([input_data])
+  # Map binary columns
+  binary_cols_map = [
+      "gender",
+      "Partner",
+      "Dependents",
+      "PhoneService",
+      "PaperlessBilling",
+  ]
+  for col in binary_cols_map:
+    input_df[col] = input_df[col].map(
+        {"Yes": 1, "No": 0, "Male": 1, "Female": 0}
+    )
 
-    
-    input_df['TotalCharges'] = pd.to_numeric(input_df['TotalCharges'], errors='coerce')
-    input_df['TotalCharges'].fillna(median_total_charges_train, inplace=True)
+  # Clean service labels
+  service_cols = [
+      "OnlineSecurity",
+      "OnlineBackup",
+      "DeviceProtection",
+      "TechSupport",
+      "StreamingTV",
+      "StreamingMovies",
+  ]
+  for col in service_cols:
+    input_df[col] = input_df[col].replace("No internet service", "No")
+  input_df["MultipleLines"] = input_df["MultipleLines"].replace(
+      "No phone service", "No"
+  )
 
-    
-    binary_cols_map = ['gender', 'Partner', 'Dependents', 'PhoneService', 'PaperlessBilling']
-    for col in binary_cols_map:
-        if col in input_df.columns:
-            input_df[col] = input_df[col].map({'Yes': 1, 'No': 0, 'Male': 1, 'Female': 0})
+  # One-hot encode & align columns cleanly (Fixes empty DataFrame concat bug)
+  cols_to_encode = [
+      col for col in categorical_cols_for_api if col in input_df.columns
+  ]
+  input_df_processed = pd.get_dummies(
+      input_df, columns=cols_to_encode, drop_first=True
+  )
+  final_input = input_df_processed.reindex(
+      columns=feature_columns, fill_value=0
+  )
 
-   
-    for col in ['OnlineSecurity', 'OnlineBackup', 'DeviceProtection', 'TechSupport',
-                'StreamingTV', 'StreamingMovies']:
-        if col in input_df.columns:
-            input_df[col] = input_df[col].replace('No internet service', 'No')
-    if 'MultipleLines' in input_df.columns:
-        input_df['MultipleLines'] = input_df['MultipleLines'].replace('No phone service', 'No')
+  # Scale and predict
+  final_input_scaled = scaler.transform(final_input)
+  churn_proba = float(model.predict_proba(final_input_scaled)[:, 1][0])
+  churn_prediction = "Yes" if churn_proba >= 0.5 else "No"
 
-    input_df_processed = pd.get_dummies(input_df, columns=[col for col in categorical_cols_for_api if col in input_df.columns], drop_first=True)
+  # Log prediction to SQLite database
+  save_prediction(
+      gender, tenure, contract, monthly_charges, churn_proba, churn_prediction
+  )
 
-    final_input = pd.DataFrame(columns=feature_columns)
-    final_input = pd.concat([final_input, input_df_processed], ignore_index=True)
-    final_input.fillna(0, inplace=True)
-    final_input = final_input[feature_columns]
+  # Display Result
+  st.subheader("Prediction Result")
+  if churn_prediction == "Yes":
+    st.error(
+        f"**Customer is predicted to CHURN!** (Probability: {churn_proba:.2%})"
+    )
+    st.warning(
+        "Recommended Action: Offer targeted retention promotions or"
+        " personalized support."
+    )
+  else:
+    st.success(
+        "**Customer is predicted to NOT CHURN.** (Probability:"
+        f" {churn_proba:.2%})"
+    )
+    st.info("Recommended Action: Maintain current service quality.")
 
-
-    final_input_scaled = scaler.transform(final_input)
-
-    churn_proba = model.predict_proba(final_input_scaled)[:, 1][0]
-    churn_prediction = "Yes" if churn_proba >= 0.5 else "No"
-
-    
-    st.subheader("Prediction Result:")
-    if churn_prediction == "Yes":
-        st.error(f"**Customer is predicted to CHURN! 📉**")
-        st.write(f"Probability of Churn: **{churn_proba:.2%}**")
-        st.warning("Recommended Action: Engage with this customer with retention strategies (e.g., offer special promotions, personalized support).")
-    else:
-        st.success(f"**Customer is predicted to NOT CHURN. 🎉**")
-        st.write(f"Probability of Churn: **{churn_proba:.2%}**")
-        st.info("Recommended Action: Continue to monitor and provide excellent service to maintain satisfaction.")
-
-    st.markdown("---")
-    st.write("Disclaimer: This is a predictive model. Actual outcomes may vary.")
+# --- 5. DISPLAY LIVE SQL LOGS ---
+st.markdown("---")
+st.subheader("Recent Predictions Log (SQLite Database)")
+recent_df = get_recent_predictions()
+if not recent_df.empty:
+  st.dataframe(recent_df, use_container_width=True)
+else:
+  st.write("No predictions logged yet. Click **Predict Churn** above to test.")
